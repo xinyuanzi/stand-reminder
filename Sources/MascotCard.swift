@@ -447,6 +447,8 @@ struct MascotCard: View {
         .onChange(of: model.visible) { visible in
             // 面板 orderOut 之后不该继续跑重复动画，纯烧电
             if visible { startIdleMotion() } else { stopIdleMotion() }
+            // 重新显示时按当前强度把描边呼吸装回去；隐藏时这里也会把它收掉
+            syncPulse()
         }
     }
 
@@ -472,15 +474,30 @@ struct MascotCard: View {
     }
 
     private func stopIdleMotion() {
+        // pulse 也必须一起停。
+        //
+        // 它是 strokeColor 的 repeatForever：只要强度不是 soft，syncPulse 就会起一条
+        // 无限循环。面板 orderOut 之后这条动画不会自己结束，AppKit 仍然按帧 flush
+        // display cycle、整棵 SwiftUI 树重新 layout + render —— 实测常驻空转
+        // 5–6% CPU 就是它，而且能这么烧好几天没人发现。
+        //
+        // 注意用有限时长的动画去改 pulse，才能把 repeatForever 顶掉；
+        // 直接赋值不行（值没变，动画还在）。
         withAnimation(.linear(duration: 0.08)) {
             breathe = false
             sway = false
+            pulse = false
         }
     }
 
     /// 呼吸式描边只在强提醒和终极提醒时跑。之前无条件 repeatForever，
     /// 等于让 SwiftUI 在卡片整个可见期间持续 60fps 重绘，纯浪费电。
     private func syncPulse() {
+        // 面板不在屏幕上就别起呼吸描边——理由见 stopIdleMotion
+        guard model.visible else {
+            withAnimation(.linear(duration: 0.08)) { pulse = false }
+            return
+        }
         if model.urgency != .soft {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 pulse = true

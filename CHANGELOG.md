@@ -6,6 +6,51 @@
 
 ---
 
+## v0.15.1 · 2026-12-14
+
+**修：常驻空转 5–6% CPU——一条 repeatForever 动画在隐藏窗口上跑了好几天。**
+
+### 现象
+
+用户连续采样：4.7% / 6.0% / 5.8%。一个只负责定时的工具不该这么吃 CPU。
+
+### 定位
+
+`sample` 打了 6 秒，主线程 3340 个样本里 3336 个都在 run loop 里等事件——问题不在「算得多」，而在「被反复叫醒」。真正有开销的 526 个样本全在一条链上：
+
+```
+__CFRunLoopDoObservers
+→ NS_setFlushesWithDisplayLink → CA::Transaction::commit
+→ NSDisplayCycleFlush → NSWindow.layoutIfNeeded
+→ NSHostingView.layout() → ViewGraphRootValueUpdater.render
+→ ShapeStyleResolver.updateValue → RepeatAnimation.animate
+```
+
+`ShapeStyleResolver` 说明动的是**颜色**，也就是描边呼吸 `pulse`——`syncPulse()` 在强度不是 soft 时用 `repeatForever` 起一条无限循环，而 `hideReminder` 收起面板时**不复位强度、也不停它**。于是窗口已经 `orderOut`，AppKit 仍按帧 flush display cycle，整棵 SwiftUI 树重新 layout + render。
+
+### 复现与验证
+
+夹在真面板里的 A/B（同一张强提醒卡片，隐藏前后各测 3 秒）：
+
+| | 可见（强提醒） | 隐藏后 |
+|---|---|---|
+| 修复前 | 9.2% | **8.9%（泄漏）** |
+| 修复后 | 7.8% | **0.0%** |
+
+### 改动
+
+1. `stopIdleMotion()` 一并停掉 `pulse`——用有限时长的动画改值才能顶掉 `repeatForever`，直接赋值无效（值没变，动画还在）
+2. `syncPulse()` 加 `guard model.visible`：面板不在屏幕上就不起描边呼吸
+3. `.onChange(of: model.visible)` 里补一次 `syncPulse()`：重新显示时按当前强度装回去
+
+### 教训
+
+**`repeatForever` 必须有一个明确的停止点，而且那个点不能只挂在「状态变化」上。** 这里只挂了 `urgency` 变化，收起面板不算状态变化，所以动画永远等不到停止信号。UI 动画的启动条件要写成「可见 + 强度」，停止条件要覆盖所有隐藏路径。
+
+版本 0.15.1 / 40。
+
+---
+
 ## v0.15.0 · 2026-11-16
 
 **合入社区 PR #1（`00kaixin`）：菜单栏猫脸图标 + 八条体验修补。**
